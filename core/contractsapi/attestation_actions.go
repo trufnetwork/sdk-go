@@ -146,54 +146,9 @@ func (a *AttestationAction) ListAttestations(
 	ctx context.Context,
 	input types.ListAttestationsInput,
 ) ([]types.AttestationMetadata, error) {
-	// Set defaults
-	limit := 5000
-	if input.Limit != nil {
-		if *input.Limit <= 0 || *input.Limit > 5000 {
-			return nil, fmt.Errorf("limit must be between 1 and 5000")
-		}
-		limit = *input.Limit
-	}
-
-	offset := 0
-	if input.Offset != nil {
-		if *input.Offset < 0 {
-			return nil, fmt.Errorf("offset must be non-negative")
-		}
-		offset = *input.Offset
-	}
-
-	// Validate requester length (must be 20 bytes max)
-	if input.Requester != nil && len(input.Requester) > 20 {
-		return nil, fmt.Errorf("requester must be at most 20 bytes, got %d bytes", len(input.Requester))
-	}
-
-	// Whitelist allowed OrderBy values to prevent SQL injection
-	var orderBy *string
-	if input.OrderBy != nil {
-		allowedOrderBy := map[string]bool{
-			"created_height ASC":  true,
-			"created_height DESC": true,
-			"created_height asc":  true,
-			"created_height desc": true,
-			"signed_height ASC":   true,
-			"signed_height DESC":  true,
-			"signed_height asc":   true,
-			"signed_height desc":  true,
-		}
-		if !allowedOrderBy[*input.OrderBy] {
-			return nil, fmt.Errorf("order_by must be one of: created_height ASC/DESC, signed_height ASC/DESC")
-		}
-		orderBy = input.OrderBy
-	}
-
-	// Prepare call arguments
-	// The action expects: ($requester BYTEA, $limit INT, $offset INT, $order_by TEXT)
-	args := []any{
-		input.Requester, // Can be nil
-		limit,
-		offset,
-		orderBy, // Use validated orderBy or nil for default
+	args, err := buildListAttestationsArgs(input)
+	if err != nil {
+		return nil, err
 	}
 
 	// Call the view action
@@ -214,13 +169,93 @@ func (a *AttestationAction) ListAttestations(
 		return nil, errors.New("list_attestations returned nil QueryResult")
 	}
 
-	// Parse the result rows
-	// Expected columns: request_tx_id, attestation_hash, requester, created_height, signed_height, encrypt_sig
-	results := make([]types.AttestationMetadata, 0, len(callResult.QueryResult.Values))
+	return parseAttestationMetadataRows(callResult.QueryResult.Values)
+}
 
-	for i, row := range callResult.QueryResult.Values {
-		if len(row) < 6 {
-			return nil, fmt.Errorf("row %d has insufficient columns: expected 6, got %d", i, len(row))
+// buildListAttestationsArgs validates the input and returns the arguments for
+// the list_attestations view action. A filter the caller did not set is sent as
+// nil, which the node reads as NULL: a nil RequestTxID, or a nil or empty byte
+// filter. A non-nil RequestTxID is sent as given, even when empty.
+func buildListAttestationsArgs(input types.ListAttestationsInput) ([]any, error) {
+	// Set defaults
+	limit := 5000
+	if input.Limit != nil {
+		if *input.Limit <= 0 || *input.Limit > 5000 {
+			return nil, fmt.Errorf("limit must be between 1 and 5000")
+		}
+		limit = *input.Limit
+	}
+
+	offset := 0
+	if input.Offset != nil {
+		if *input.Offset < 0 {
+			return nil, fmt.Errorf("offset must be non-negative")
+		}
+		offset = *input.Offset
+	}
+
+	// Validate requester length (must be 20 bytes max)
+	if len(input.Requester) > 20 {
+		return nil, fmt.Errorf("requester must be at most 20 bytes, got %d bytes", len(input.Requester))
+	}
+
+	// Whitelist allowed OrderBy values to prevent SQL injection
+	var orderBy any
+	if input.OrderBy != nil {
+		allowedOrderBy := map[string]bool{
+			"created_height ASC":  true,
+			"created_height DESC": true,
+			"created_height asc":  true,
+			"created_height desc": true,
+			"signed_height ASC":   true,
+			"signed_height DESC":  true,
+			"signed_height asc":   true,
+			"signed_height desc":  true,
+		}
+		if !allowedOrderBy[*input.OrderBy] {
+			return nil, fmt.Errorf("order_by must be one of: created_height ASC/DESC, signed_height ASC/DESC")
+		}
+		orderBy = *input.OrderBy
+	}
+
+	var requestTxID any
+	if input.RequestTxID != nil {
+		requestTxID = *input.RequestTxID
+	}
+
+	// Prepare call arguments
+	// The action expects: ($requester BYTEA, $request_tx_id TEXT, $attestation_hash BYTEA,
+	// $result_canonical BYTEA, $limit INT, $offset INT, $order_by TEXT)
+	args := []any{
+		bytesOrNil(input.Requester),
+		requestTxID,
+		bytesOrNil(input.AttestationHash),
+		bytesOrNil(input.ResultCanonical),
+		limit,
+		offset,
+		orderBy, // Use validated orderBy or nil for default
+	}
+
+	return args, nil
+}
+
+// bytesOrNil returns nil for an empty byte filter so it is sent as NULL
+func bytesOrNil(b []byte) any {
+	if len(b) == 0 {
+		return nil
+	}
+	return b
+}
+
+// parseAttestationMetadataRows parses the rows returned by list_attestations
+func parseAttestationMetadataRows(values [][]any) ([]types.AttestationMetadata, error) {
+	// Expected columns: request_tx_id, attestation_hash, requester, data_provider,
+	// stream_id, created_height, signed_height, encrypt_sig
+	results := make([]types.AttestationMetadata, 0, len(values))
+
+	for i, row := range values {
+		if len(row) < 8 {
+			return nil, fmt.Errorf("row %d has insufficient columns: expected 8, got %d", i, len(row))
 		}
 
 		metadata := types.AttestationMetadata{}
@@ -243,25 +278,35 @@ func (a *AttestationAction) ListAttestations(
 			return nil, err
 		}
 
-		// Column 3: created_height (INT8)
-		if err := extractInt64Column(row[3], &metadata.CreatedHeight, i, "created_height"); err != nil {
+		// Column 3: data_provider (TEXT, nullable)
+		if err := extractNullableTextColumn(row[3], &metadata.DataProvider, i, "data_provider"); err != nil {
 			return nil, err
 		}
 
-		// Column 4: signed_height (INT8, nullable)
-		if row[4] != nil {
+		// Column 4: stream_id (TEXT, nullable)
+		if err := extractNullableTextColumn(row[4], &metadata.StreamID, i, "stream_id"); err != nil {
+			return nil, err
+		}
+
+		// Column 5: created_height (INT8)
+		if err := extractInt64Column(row[5], &metadata.CreatedHeight, i, "created_height"); err != nil {
+			return nil, err
+		}
+
+		// Column 6: signed_height (INT8, nullable)
+		if row[6] != nil {
 			var signedHeight int64
-			if err := extractInt64Column(row[4], &signedHeight, i, "signed_height"); err != nil {
+			if err := extractInt64Column(row[6], &signedHeight, i, "signed_height"); err != nil {
 				return nil, err
 			}
 			metadata.SignedHeight = &signedHeight
 		}
 
-		// Column 5: encrypt_sig (BOOLEAN)
+		// Column 7: encrypt_sig (BOOLEAN)
 		// Gateway always returns BOOLEAN as bool
-		encryptSig, ok := row[5].(bool)
+		encryptSig, ok := row[7].(bool)
 		if !ok {
-			return nil, fmt.Errorf("row %d: expected encrypt_sig to be bool, got %T", i, row[5])
+			return nil, fmt.Errorf("row %d: expected encrypt_sig to be bool, got %T", i, row[7])
 		}
 		metadata.EncryptSig = encryptSig
 
@@ -345,6 +390,22 @@ func tryBase64Decode(s string) ([]byte, error) {
 		}
 	}
 	return nil, fmt.Errorf("no base64 variant could decode input (len=%d)", len(s))
+}
+
+// Helper function to extract a nullable TEXT column
+// A NULL value leaves dest empty.
+func extractNullableTextColumn(value any, dest *string, rowIdx int, colName string) error {
+	if value == nil {
+		*dest = ""
+		return nil
+	}
+
+	str, ok := value.(string)
+	if !ok {
+		return fmt.Errorf("row %d: expected %s to be string, got %T", rowIdx, colName, value)
+	}
+	*dest = str
+	return nil
 }
 
 // Helper function to extract int64 from a column
