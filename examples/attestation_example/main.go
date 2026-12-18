@@ -67,30 +67,30 @@ func main() {
 	dataProvider := "0x4710a8d8f0d845da110086812a32de6d90d7ff5c" // AI Index data provider
 	streamID := "stai0000000000000000000000000000"               // AI Index stream
 
-	// Prepare query parameters (last 7 days)
+	// Attest the latest record before now. The node refuses the multi-row
+	// actions get_record and get_index for attestation, so attest a single-row
+	// action such as get_last_record or get_first_record.
 	now := time.Now()
-	weekAgo := now.AddDate(0, 0, -7)
 
-	// Arguments for get_record action
+	// Arguments for get_last_record action
 	args := []any{
 		dataProvider,
 		streamID,
-		int64(weekAgo.Unix()),
-		int64(now.Unix()),
-		nil,   // frozen_at (optional)
-		false, // use_cache (will be forced to false by node for attestation)
+		int64(now.Unix()), // before: the latest record before this time
+		nil,               // frozen_at (optional)
+		false,             // use_cache (will be forced to false by node for attestation)
 	}
 
 	fmt.Println("\n=== Requesting Attestation ===")
 	fmt.Printf("Data Provider: %s\n", dataProvider)
 	fmt.Printf("Stream ID: %s\n", streamID)
-	fmt.Printf("Time Range: %s to %s\n", weekAgo.Format(time.RFC3339), now.Format(time.RFC3339))
+	fmt.Printf("Latest record before: %s\n", now.Format(time.RFC3339))
 
-	// Request attestation
+	// Request attestation (the node charges a flat 40 TRUF per request)
 	result, err := attestationActions.RequestAttestation(ctx, types.RequestAttestationInput{
 		DataProvider: dataProvider,
 		StreamID:     streamID,
-		ActionName:   "get_record",
+		ActionName:   "get_last_record",
 		Args:         args,
 		EncryptSig:   false,
 		MaxFee:       "100000000000000000000", // Maximum fee: 100 TRUF (100 * 10^18)
@@ -185,7 +185,7 @@ afterPoll:
 				fmt.Printf("   Stream ID: %s\n", parsed.StreamID)
 				fmt.Printf("   Action ID: %d\n\n", parsed.ActionID)
 
-				fmt.Printf("📊 Attested Query Result (from get_record):\n")
+				fmt.Printf("📊 Attested Query Result (from get_last_record):\n")
 				if len(parsed.Result) == 0 {
 					fmt.Println("   No records found")
 				} else {

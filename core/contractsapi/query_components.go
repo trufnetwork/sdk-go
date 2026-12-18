@@ -47,7 +47,9 @@ func init() {
 // Parameters:
 //   - dataProvider: 0x-prefixed Ethereum address (42 chars, e.g., "0x1234...abcd")
 //   - streamID: 32-character stream ID (e.g., "stbtcusd00000000000000000000000")
-//   - actionID: Action name (e.g., "price_above_threshold", "get_record")
+//   - actionID: Action name (e.g., "price_above_threshold", "price_above_threshold_v2").
+//     Settlement attests this query, so a market on get_record or get_index,
+//     which the node refuses for attestation, can never settle.
 //   - args: Pre-encoded action arguments (from EncodeActionArgs)
 //
 // Returns the ABI-encoded query_components bytes

@@ -137,15 +137,20 @@ stream.AllowComposeStream(ctx, allowedStreamLocator)
 
 - Changing permissions requires blockchain transactions. Always wait for transaction confirmation before assuming the change has taken effect.
 
-## Network Writer Role for Stream Creation
+## Creating Streams
 
-To ensure the integrity and quality of data streams on the TRUF.NETWORK, the creation of new streams (both primitive and composed) is a permissioned operation. This process is governed by a **`system:network_writer`** role within the network's role-based access control (RBAC) system.
+Creating streams (both primitive and composed) needs no role. The SDK's `DeployStream` and `BatchDeployStreams` functions call the node's `create_stream` and `create_streams` actions, which charge every caller 100 TRUF per stream and register the caller as a data provider on its first deploy. A `BatchDeployStreams` call with three streams costs 300 TRUF, and the deploy fails if the wallet holds less TRUF than the total fee.
 
-Only wallets that are members of the `system:network_writer` role are authorized to deploy new streams using the SDK's `DeployStream` or `BatchDeployStreams` functions.
+## The `system:network_writer` Role
 
-**How to get access:**
+The **`system:network_writer`** role, part of the network's role-based access control (RBAC) system, is required only for these network administration actions on the node:
 
-If you are a partner or data provider interested in deploying streams on the TRUF.NETWORK, please contact our team. We will guide you through the process of obtaining the necessary permissions by granting your wallet the `system:network_writer` role.
+- `create_data_provider`: registers a data provider address (`create_streams` already registers the caller)
+- `update_settlement_config`: sets the automatic market settlement schedule
+- `update_lp_rewards_config`: sets the LP rewards sampling schedule
+- `trigger_fee_distribution`: checks the role, then refuses every call, since a market's fees are distributed when it settles
+
+Deploying streams, inserting records and requesting attestations do not need it.
 
 ### SDK Role Management API (For TRUF.NETWORK Internal Use / Advanced Partners)
 
@@ -157,6 +162,6 @@ The SDK provides an API for advanced partners and internal use to programmatical
 -   `IRoleManagement.AreMembersOf(ctx, AreMembersOfInput)`: Checks if one or more wallets are members of a specific role.
 -   `IRoleManagement.ListRoleMembers(ctx, ListRoleMembersInput)`: Lists current members of a role with optional pagination.
 
-**Note:** For general stream creation, users should typically contact the TRUF.NETWORK team directly rather than attempting to manage the `system:network_writer` role themselves. The `system:network_writer` role is managed by `system:network_writers_manager`.
+**Note:** The `system:network_writer` role is managed by `system:network_writers_manager`.
 
 By leveraging these permission controls, you can create secure, flexible data streams that meet your specific needs while maintaining control over your valuable data within the TN ecosystem.

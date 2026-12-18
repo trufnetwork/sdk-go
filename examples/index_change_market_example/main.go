@@ -248,7 +248,7 @@ func createTheMarkets(ctx context.Context, client *tnclient.Client) {
 				MaxChange:    bucket.max,
 				SettleTime:   settleTime,
 				MaxSpread:    10,
-				MinOrderSize: 1_000_000_000_000_000_000, // 1 token
+				MinOrderSize: 1_000_000_000_000_000_000, // stored with the market; not enforced on orders
 			})
 		if err != nil {
 			fmt.Printf("  %-20s failed: %v\n", bucket.question, err)
