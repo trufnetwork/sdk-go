@@ -1050,14 +1050,14 @@ history, err := client.GetHistory(ctx, types.GetHistoryInput{
 
 ```go
 type BridgeHistory struct {
-    Type                string  `json:"type"`                // "deposit" or "withdrawal"
+    Type                string  `json:"type"`                // "deposit", "withdrawal" or "transfer"
     Amount              string  `json:"amount"`              // NUMERIC(78,0) as string
     FromAddress         []byte  `json:"from_address"`        // Sender address (if available)
     ToAddress           []byte  `json:"to_address"`          // Recipient address
     InternalTxHash      []byte  `json:"internal_tx_hash"`    // Kwil TX hash
     ExternalTxHash      []byte  `json:"external_tx_hash"`    // Ethereum TX hash
     Status              string  `json:"status"`              // "completed", "claimed", "pending_epoch"
-    BlockHeight         int64   `json:"block_height"`        // Kwil block height
+    BlockHeight         uint64  `json:"block_height"`        // Kwil block height
     BlockTimestamp      int64   `json:"block_timestamp"`     // Kwil block timestamp
     ExternalBlockHeight *int64  `json:"external_block_height"` // Ethereum block height
 }
@@ -3452,7 +3452,7 @@ func (c *Client) GetWithdrawalProof(ctx context.Context, input types.GetWithdraw
 
 **Returns:**
 - `[]types.WithdrawalProof`: A list of proof objects, each containing:
-  - `BlockHeight`: Kwil block height of the withdrawal.
+  - `BlockHeight`: Always 0. No `<bridge>_get_withdrawal_proof` action on the node returns a block height.
   - `BlockHash`: Base64 encoded block hash.
   - `Root`: Base64 encoded merkle root.
   - `Signatures`: List of Base64 encoded validator signatures.
