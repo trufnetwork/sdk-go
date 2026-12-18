@@ -33,11 +33,20 @@ type SignedAttestationResult struct {
 }
 
 // ListAttestationsInput specifies filters for listing attestations
+//
+// A nil RequestTxID and a nil or empty byte filter are unset and sent as NULL.
+// A non-nil RequestTxID is sent as given, even when empty. The node applies one
+// filter, in this order: RequestTxID, AttestationHash, ResultCanonical,
+// Requester. When RequestTxID, AttestationHash or ResultCanonical is set,
+// results are ordered by created_height descending and OrderBy has no effect.
 type ListAttestationsInput struct {
-	Requester []byte  // Optional: filter by requester address (20 bytes)
-	Limit     *int    // Optional: max results (default/max 5000)
-	Offset    *int    // Optional: pagination offset
-	OrderBy   *string // Optional: "created_height asc" or "created_height desc"
+	Requester       []byte  // Optional: filter by requester address (20 bytes)
+	RequestTxID     *string // Optional: filter by request transaction ID (as returned by RequestAttestation)
+	AttestationHash []byte  // Optional: filter by attestation hash
+	ResultCanonical []byte  // Optional: filter by canonical payload (the GetSignedAttestation payload without its 65-byte signature)
+	Limit           *int    // Optional: max results (default/max 5000)
+	Offset          *int    // Optional: pagination offset
+	OrderBy         *string // Optional: "created_height asc" or "created_height desc"
 }
 
 // AttestationMetadata represents a single attestation in a list
@@ -45,6 +54,8 @@ type AttestationMetadata struct {
 	RequestTxID     string
 	AttestationHash []byte
 	Requester       []byte
+	DataProvider    string // Empty if the node has no value for this attestation
+	StreamID        string // Empty if the node has no value for this attestation
 	CreatedHeight   int64
 	SignedHeight    *int64 // Nil if not yet signed
 	EncryptSig      bool

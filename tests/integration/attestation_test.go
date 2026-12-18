@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"bytes"
 	"context"
 	"strings"
 	"testing"
@@ -14,6 +15,121 @@ import (
 	"github.com/trufnetwork/sdk-go/core/tnclient"
 	"github.com/trufnetwork/sdk-go/core/types"
 )
+
+// TestListAttestations lists attestations on a local node. A fresh node holds
+// no attestations and request_attestation cannot run here (see the note on
+// TestAttestationE2E), so the test writes two rows straight into the
+// attestations table as the database owner, then lists them with each filter.
+func TestListAttestations(t *testing.T) {
+	ctx := context.Background()
+
+	fixture := NewServerFixture(t)
+	err := fixture.Setup()
+	t.Cleanup(func() {
+		fixture.Teardown()
+	})
+	require.NoError(t, err, "Failed to setup server fixture")
+
+	owner, err := tnclient.NewClient(ctx, TestKwilProvider,
+		tnclient.WithSigner(auth.GetUserSigner(fixture.DBOwnerPrivateKey)))
+	require.NoError(t, err, "failed to create database owner client")
+
+	// Every BYTEA value differs from all the others, so a filter sent in the
+	// wrong argument slot matches nothing.
+	signedHeight := int64(12)
+	first := types.AttestationMetadata{
+		RequestTxID:     strings.Repeat("a1", 32),
+		AttestationHash: bytes.Repeat([]byte{0x11}, 32),
+		Requester:       bytes.Repeat([]byte{0x21}, 20),
+		DataProvider:    "0x4710a8d8f0d845da110086812a32de6d90d7ff5c",
+		StreamID:        "stai0000000000000000000000000000",
+		CreatedHeight:   10,
+		SignedHeight:    &signedHeight,
+	}
+	firstCanonical := bytes.Repeat([]byte{0x31}, 16)
+
+	// data_provider, stream_id and signed_height stay NULL in the second row
+	second := types.AttestationMetadata{
+		RequestTxID:     strings.Repeat("b2", 32),
+		AttestationHash: bytes.Repeat([]byte{0x12}, 32),
+		Requester:       bytes.Repeat([]byte{0x22}, 20),
+		CreatedHeight:   20,
+	}
+	secondCanonical := bytes.Repeat([]byte{0x32}, 16)
+
+	execSQL := func(stmt string, params map[string]any) {
+		t.Helper()
+		txHash, err := owner.GetKwilClient().ExecuteSQL(ctx, stmt, params)
+		require.NoError(t, err, "failed to send SQL")
+		waitTxToBeMinedWithSuccess(t, ctx, owner, txHash)
+	}
+
+	execSQL(`INSERT INTO attestations (request_tx_id, attestation_hash, requester, data_provider,
+		stream_id, result_canonical, encrypt_sig, created_height, signed_height)
+		VALUES ($tx, $hash, $requester, $provider, $stream, $canonical, false, $created, $signed)`,
+		map[string]any{
+			"tx":        first.RequestTxID,
+			"hash":      first.AttestationHash,
+			"requester": first.Requester,
+			"provider":  first.DataProvider,
+			"stream":    first.StreamID,
+			"canonical": firstCanonical,
+			"created":   first.CreatedHeight,
+			"signed":    *first.SignedHeight,
+		})
+	execSQL(`INSERT INTO attestations (request_tx_id, attestation_hash, requester, data_provider,
+		stream_id, result_canonical, encrypt_sig, created_height, signed_height)
+		VALUES ($tx, $hash, $requester, NULL, NULL, $canonical, false, $created, NULL)`,
+		map[string]any{
+			"tx":        second.RequestTxID,
+			"hash":      second.AttestationHash,
+			"requester": second.Requester,
+			"canonical": secondCanonical,
+			"created":   second.CreatedHeight,
+		})
+
+	// list_attestations is a public view, so any wallet can list
+	wallet, err := kwilcrypto.Secp256k1PrivateKeyFromHex(AnonWalletPK)
+	require.NoError(t, err, "failed to parse test wallet private key")
+
+	client, err := tnclient.NewClient(ctx, TestKwilProvider,
+		tnclient.WithSigner(auth.GetUserSigner(wallet)))
+	require.NoError(t, err, "failed to create TN client")
+
+	attestations, err := client.LoadAttestationActions()
+	require.NoError(t, err, "failed to load attestation actions")
+
+	limit := 1
+	offset := 1
+	asc := "created_height asc"
+	firstTxID := first.RequestTxID
+	emptyTxID := ""
+	none := []types.AttestationMetadata{}
+
+	cases := []struct {
+		name  string
+		input types.ListAttestationsInput
+		want  []types.AttestationMetadata
+	}{
+		{"NoFilters", types.ListAttestationsInput{}, []types.AttestationMetadata{second, first}},
+		{"OrderByAsc", types.ListAttestationsInput{OrderBy: &asc}, []types.AttestationMetadata{first, second}},
+		{"Pagination", types.ListAttestationsInput{Limit: &limit, Offset: &offset, OrderBy: &asc}, []types.AttestationMetadata{second}},
+		{"Requester", types.ListAttestationsInput{Requester: second.Requester}, []types.AttestationMetadata{second}},
+		{"RequestTxID", types.ListAttestationsInput{RequestTxID: &firstTxID}, []types.AttestationMetadata{first}},
+		{"EmptyRequestTxID", types.ListAttestationsInput{RequestTxID: &emptyTxID}, none},
+		{"AttestationHash", types.ListAttestationsInput{AttestationHash: second.AttestationHash}, []types.AttestationMetadata{second}},
+		{"ResultCanonical", types.ListAttestationsInput{ResultCanonical: firstCanonical}, []types.AttestationMetadata{first}},
+		{"NoMatch", types.ListAttestationsInput{AttestationHash: bytes.Repeat([]byte{0x99}, 32)}, none},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			list, err := attestations.ListAttestations(ctx, tc.input)
+			require.NoError(t, err, "failed to list attestations")
+			assert.Equal(t, tc.want, list)
+		})
+	}
+}
 
 // TestAttestationE2E tests attestation functionality.
 //

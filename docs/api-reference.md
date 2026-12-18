@@ -2879,7 +2879,7 @@ if signedResult != nil {
 
 #### `ListAttestations`
 
-Returns metadata for attestations, optionally filtered by requester address.
+Returns metadata for attestations, optionally filtered by requester address, request transaction ID, attestation hash or canonical payload.
 
 **Signature:**
 ```go
@@ -2890,13 +2890,20 @@ func ListAttestations(ctx context.Context, input types.ListAttestationsInput) ([
 
 `types.ListAttestationsInput`:
 - `Requester` ([]byte, optional): Filter by requester address (20 bytes)
+- `RequestTxID` (*string, optional): Filter by request transaction ID, as returned by `RequestAttestation`
+- `AttestationHash` ([]byte, optional): Filter by attestation hash
+- `ResultCanonical` ([]byte, optional): Filter by canonical payload, which is the `GetSignedAttestation` payload without its last 65 bytes (the signature)
 - `Limit` (*int, optional): Max results (default/max 5000)
 - `Offset` (*int, optional): Pagination offset (default 0)
 - `OrderBy` (*string, optional): Sort order (see below)
 
+A nil `RequestTxID` and nil or empty byte filters are sent as NULL. A non-nil `RequestTxID` is sent as given, even when empty. The node applies one filter, in this order: `RequestTxID`, `AttestationHash`, `ResultCanonical`, `Requester`. With `RequestTxID`, `AttestationHash` or `ResultCanonical` set, results come ordered by `created_height` descending and `OrderBy` has no effect.
+
 **Valid `OrderBy` values:**
 - `"created_height ASC"` / `"created_height DESC"`
 - `"signed_height ASC"` / `"signed_height DESC"`
+
+The node sorts by `created_height` only. The SDK accepts the `signed_height` values, but the node then returns its default order, `created_height DESC`.
 
 **Returns:**
 
@@ -2904,6 +2911,8 @@ Array of `types.AttestationMetadata`:
 - `RequestTxID` (string): Transaction ID of the attestation request
 - `AttestationHash` ([]byte): Hash of the attestation
 - `Requester` ([]byte): Address that requested the attestation (20 bytes)
+- `DataProvider` (string): Data provider of the attested stream (empty if the node has no value)
+- `StreamID` (string): Stream ID of the attested stream (empty if the node has no value)
 - `CreatedHeight` (int64): Block height when requested
 - `SignedHeight` (*int64): Block height when signed (nil if not yet signed)
 - `EncryptSig` (bool): Whether signature is encrypted
