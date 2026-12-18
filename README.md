@@ -10,7 +10,7 @@ If you need help, don't hesitate to [open an issue](https://github.com/trufnetwo
 
 ### Prerequisites
 
-- Go 1.20 or later
+- Go 1.25.3 or later (the version `go.mod` requires)
 - Docker (for local node setup)
 - A local TN node (optional, for local testing)
 
@@ -19,6 +19,14 @@ If you need help, don't hesitate to [open an issue](https://github.com/trufnetwo
 ```bash
 go get github.com/trufnetwork/sdk-go
 ```
+
+Then, once your code imports the SDK packages (for example `github.com/trufnetwork/sdk-go/core/tnclient`), run:
+
+```bash
+go mod tidy
+```
+
+`go get` of the module path records only the SDK's own `go.sum` lines, so a build stops with `missing go.sum entry for module providing package ...` for the SDK's dependencies (`github.com/cockroachdb/apd/v3`, the kwil-db packages and others). `go mod tidy` adds them. Run it after the imports are in place: on a module that does not import the SDK yet, it removes the requirement again. Getting the package path instead, `go get github.com/trufnetwork/sdk-go/core/tnclient`, also records the dependencies of that package.
 
 ### Advanced Configuration
 
@@ -651,21 +659,30 @@ entries, _ := txActions.ListTransactionFees(ctx, types.ListTransactionFeesInput{
 
 Request cryptographically signed attestations of query results from network validators. These signed attestations can be verified on-chain for trustless data verification.
 
+Attest a single-row action such as `get_last_record` or `get_first_record`. The node refuses the multi-row actions `get_record`, `get_index` and `get_index_change` for attestation. Requesting an attestation needs no role; the node charges a flat 40 TRUF per request.
+
 ```go
 import (
     "crypto/sha256"
+    "time"
     "github.com/trufnetwork/kwil-db/core/crypto"
     "github.com/trufnetwork/sdk-go/core/contractsapi"
 )
 
-// Request a signed attestation
+// Request a signed attestation of the latest record
 attestationActions, _ := tnClient.LoadAttestationActions()
 result, _ := attestationActions.RequestAttestation(ctx, types.RequestAttestationInput{
     DataProvider: "0x4710a8d8f0d845da110086812a32de6d90d7ff5c",
     StreamID:     "stai0000000000000000000000000000",
-    ActionName:   "get_record",
-    Args:         args,
-    MaxFee:       "100000000000000000000", // 100 TRUF
+    ActionName:   "get_last_record",
+    Args: []any{
+        "0x4710a8d8f0d845da110086812a32de6d90d7ff5c",
+        "stai0000000000000000000000000000",
+        time.Now().Unix(), // before: the latest record before this time
+        nil,               // frozen_at (optional)
+        false,             // use_cache (forced to false for attestations)
+    },
+    MaxFee: "100000000000000000000", // 100 TRUF cap; the node charges 40 TRUF
 })
 
 // Wait and retrieve signed attestation

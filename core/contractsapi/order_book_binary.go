@@ -29,7 +29,7 @@ type CreatePriceAboveThresholdMarketInput struct {
 	Bridge       string // Bridge namespace: hoodi_tt2, sepolia_bridge, or ethereum_bridge
 	SettleTime   int64  // Unix timestamp when market can be settled
 	MaxSpread    int    // Maximum spread for LP rewards (1-50 cents)
-	MinOrderSize int64  // Minimum order size for LP rewards
+	MinOrderSize int64  // Stored with the market; not enforced on orders (must be at least 1)
 }
 
 // CreatePriceBelowThresholdMarketInput contains all parameters for creating a
@@ -46,7 +46,7 @@ type CreatePriceBelowThresholdMarketInput struct {
 	Bridge       string // Bridge namespace: hoodi_tt2, sepolia_bridge, or ethereum_bridge
 	SettleTime   int64  // Unix timestamp when market can be settled
 	MaxSpread    int    // Maximum spread for LP rewards (1-50 cents)
-	MinOrderSize int64  // Minimum order size for LP rewards
+	MinOrderSize int64  // Stored with the market; not enforced on orders (must be at least 1)
 }
 
 // CreateValueInRangeMarketInput contains all parameters for creating a
@@ -64,7 +64,7 @@ type CreateValueInRangeMarketInput struct {
 	Bridge       string // Bridge namespace: hoodi_tt2, sepolia_bridge, or ethereum_bridge
 	SettleTime   int64  // Unix timestamp when market can be settled
 	MaxSpread    int    // Maximum spread for LP rewards (1-50 cents)
-	MinOrderSize int64  // Minimum order size for LP rewards
+	MinOrderSize int64  // Stored with the market; not enforced on orders (must be at least 1)
 }
 
 // CreateValueEqualsMarketInput contains all parameters for creating a
@@ -82,7 +82,7 @@ type CreateValueEqualsMarketInput struct {
 	Bridge       string // Bridge namespace: hoodi_tt2, sepolia_bridge, or ethereum_bridge
 	SettleTime   int64  // Unix timestamp when market can be settled
 	MaxSpread    int    // Maximum spread for LP rewards (1-50 cents)
-	MinOrderSize int64  // Minimum order size for LP rewards
+	MinOrderSize int64  // Stored with the market; not enforced on orders (must be at least 1)
 }
 
 // CreateIndexChangeInRangeMarketInput contains all parameters for creating a
@@ -102,7 +102,7 @@ type CreateIndexChangeInRangeMarketInput struct {
 	Bridge       string // Bridge namespace, e.g. eth_usdc
 	SettleTime   int64  // Unix timestamp when market can be settled
 	MaxSpread    int    // Maximum spread for LP rewards (1-50 cents)
-	MinOrderSize int64  // Minimum order size for LP rewards
+	MinOrderSize int64  // Stored with the market; not enforced on orders (must be at least 1)
 }
 
 // ═══════════════════════════════════════════════════════════════

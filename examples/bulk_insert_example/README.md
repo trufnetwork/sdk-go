@@ -81,8 +81,10 @@ Total verified: 25 records
       contractsapi.WithRetryBackoff(2 * time.Second),
   )
   ```
-- **Testnet/mainnet**: change `endpoint` and the private key. Note that the
-  account must have the `system:network_writer` role to deploy streams.
+- **Testnet/mainnet**: change `endpoint` and the private key. Deploying the
+  stream needs no role: the node charges 100 TRUF per stream deployed and
+  1 TRUF per insert transaction (one per chunk), so the account needs enough
+  TRUF to cover both.
 
 ## Related
 

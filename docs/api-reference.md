@@ -1386,7 +1386,7 @@ taxonomy := types.Taxonomy{
 #### `DescribeTaxonomies` 🔍
 
 ```go
-DescribeTaxonomies(ctx context.Context, params types.DescribeTaxonomiesParams) ([]types.TaxonomyItem, error)
+DescribeTaxonomies(ctx context.Context, params types.DescribeTaxonomiesParams) (types.Taxonomy, error)
 ```
 
 Retrieves the current taxonomy configuration for a composed stream. This is the key method for discovering how composed streams aggregate their child streams.
@@ -1400,9 +1400,12 @@ Retrieves the current taxonomy configuration for a composed stream. This is the 
 
 **Returns:**
 
-- List of `TaxonomyItem` objects containing:
-  - `ChildStream`: Locator of each child stream
-  - `Weight`: Weight/contribution of each child stream (0.0 to 1.0)
+- A `types.Taxonomy` containing:
+  - `ParentStream`: The stream from `params.Stream`
+  - `TaxonomyItems`: List of `TaxonomyItem` objects, each with:
+    - `ChildStream`: Locator of the child stream
+    - `Weight`: Weight/contribution of the child stream
+  - `StartDate`, `CreatedAt`, `GroupSequence`: Read from the first row the node returns
 - Error if retrieval fails
 
 **Example Usage:**
@@ -1412,31 +1415,34 @@ params := types.DescribeTaxonomiesParams{
     Stream:        tnClient.OwnStreamLocator(composedStreamId),
     LatestVersion: true,
 }
-taxonomyItems, err := composedActions.DescribeTaxonomies(ctx, params)
+taxonomy, err := composedActions.DescribeTaxonomies(ctx, params)
 if err != nil {
     log.Printf("Failed to describe taxonomies: %v", err)
     return
 }
 
 fmt.Printf("Taxonomy for stream %s:\n", composedStreamId.String())
-for _, item := range taxonomyItems {
+for _, item := range taxonomy.TaxonomyItems {
     fmt.Printf("  Child: %s (Weight: %.2f)\n", 
         item.ChildStream.StreamId.String(), item.Weight)
 }
 ```
 
-#### `SetTaxonomy`
+#### `InsertTaxonomy`
 
 ```go
-SetTaxonomy(ctx context.Context, taxonomies []types.TaxonomyItem) (kwiltypes.Hash, error)
+InsertTaxonomy(ctx context.Context, taxonomies types.Taxonomy) (kwiltypes.Hash, error)
 ```
 
-Configures or updates the taxonomy for a composed stream.
+Adds a new taxonomy version to a composed stream through the node action `insert_taxonomy`. Each call starts a new group sequence for the parent stream. The Python SDK names this operation `set_taxonomy` and the JavaScript SDK names it `setTaxonomy`.
 
 **Parameters:**
 
 - `ctx`: Operation context
-- `taxonomies`: Taxonomy configuration
+- `taxonomies`: a `types.Taxonomy` (see the example above)
+  - `ParentStream`: Locator of the composed stream
+  - `TaxonomyItems`: Child stream locators and their weights
+  - `StartDate`: Optional Unix time the version applies from; the SDK sends 0 when it is nil
 
 **Returns:**
 
@@ -1922,6 +1928,9 @@ The create inputs carry the query fields (`DataProvider`, `StreamID`,
 `Timestamp`, `Window`, `Tolerance`, then `TimeInterval`, `MinChange`,
 `MaxChange` for 13, `Threshold` for 14 and 15, `MinValue`, `MaxValue` for 16)
 and the market fields (`Bridge`, `SettleTime`, `MaxSpread`, `MinOrderSize`).
+`MinOrderSize` (`min_order_size`) must be at least 1. The node stores it with
+the market and returns it from the market reads, but does not enforce it on
+orders: no order action compares an order's amount to it.
 
 The args are encoded as the action declares them: INT8 for the four time
 fields, NUMERIC(36,18) for thresholds and bounds, and NULL for an open tail. The
@@ -2750,6 +2759,8 @@ The following methods are part of the `types.IAttestationAction` interface retur
 
 Requests a signed attestation for a specific query. The validator will execute the query at the current block height and sign the results.
 
+Attest a single-row action such as `get_last_record` or `get_first_record`. The node refuses the multi-row actions `get_record` (action id 1), `get_index` (action id 2) and `get_index_change` (not on the node's attestation list) for attestation. Id 3, which `types.ActionRegistry` still lists as `get_change_over_time`, is retired on the node: no node action has that name, so it cannot be attested either. Requesting an attestation needs no role; the node charges a flat 40 TRUF per request.
+
 **Signature:**
 ```go
 func RequestAttestation(ctx context.Context, input types.RequestAttestationInput) (*types.RequestAttestationResult, error)
@@ -2760,7 +2771,7 @@ func RequestAttestation(ctx context.Context, input types.RequestAttestationInput
 `types.RequestAttestationInput`:
 - `DataProvider` (string): Data provider address (0x-prefixed, 42 chars)
 - `StreamID` (string): Stream identifier (32 characters)  
-- `ActionName` (string): Action to attest (e.g., "get_record")
+- `ActionName` (string): Action to attest (e.g., "get_last_record"); multi-row actions are refused
 - `Args` ([]any): Action arguments (will be canonically encoded)
 - `EncryptSig` (bool): Must be `false` (encryption not supported in MVP)
 - `MaxFee` (string): Maximum fee willing to pay in wei (NUMERIC(78,0) as string)
@@ -2772,24 +2783,22 @@ func RequestAttestation(ctx context.Context, input types.RequestAttestationInput
 
 **Example:**
 ```go
-// Request attestation for AI Index data from last 7 days
+// Request attestation for the latest AI Index record
 now := time.Now()
-weekAgo := now.AddDate(0, 0, -7)
 
 result, err := attestationActions.RequestAttestation(ctx, types.RequestAttestationInput{
     DataProvider: "0x4710a8d8f0d845da110086812a32de6d90d7ff5c",
     StreamID:     "stai0000000000000000000000000000",
-    ActionName:   "get_record",
+    ActionName:   "get_last_record",
     Args: []any{
         "0x4710a8d8f0d845da110086812a32de6d90d7ff5c",
         "stai0000000000000000000000000000",
-        int64(weekAgo.Unix()),
-        int64(now.Unix()),
-        nil,   // frozen_at (optional)
-        false, // use_cache (forced to false for attestations)
+        int64(now.Unix()), // before: the latest record before this time
+        nil,               // frozen_at (optional)
+        false,             // use_cache (forced to false for attestations)
     },
     EncryptSig: false,
-    MaxFee:     "100000000000000000000", // 100 TRUF
+    MaxFee:     "100000000000000000000", // 100 TRUF cap; the node charges 40 TRUF
 })
 
 if err != nil {
@@ -2800,7 +2809,7 @@ fmt.Printf("Request TX ID: %s\n", result.RequestTxID)
 ```
 
 **Notes:**
-- Attestation requests require sufficient TRUF balance for fees
+- Attestation requests require a TRUF balance of at least the 40 TRUF fee
 - The validator signs asynchronously (typically 1-2 blocks)
 - Use `GetSignedAttestation()` to retrieve the signed payload
 
@@ -3102,13 +3111,11 @@ abi.encode(uint256[] timestamps, int256[] values)
 - `values`: Array of 18-decimal fixed-point integers as int256
 - Negative values are properly handled (two's complement)
 
-**Example decoded result:**
+**Example decoded result** of a `get_last_record` attestation (one row):
 ```go
 // Raw ABI bytes → Decoded rows
 [
     {Values: ["1704067200", "77.051806494788211665"]},
-    {Values: ["1704153600", "80.0"]},
-    {Values: ["1704240000", "75.5"]},
 ]
 ```
 
@@ -3132,8 +3139,8 @@ See [`examples/attestation_example/main.go`](../examples/attestation_example/mai
 result, err := attestationActions.RequestAttestation(ctx, types.RequestAttestationInput{
     DataProvider: "0x4710a8d8f0d845da110086812a32de6d90d7ff5c",
     StreamID:     "stai0000000000000000000000000000",
-    ActionName:   "get_record",
-    Args:         args,
+    ActionName:   "get_last_record",
+    Args:         args, // data provider, stream id, before, frozen_at, use_cache
     EncryptSig:   false,
     MaxFee:       "100000000000000000000",
 })
@@ -3235,7 +3242,7 @@ contract AttestationVerifier {
 
 3. **Fee Management**
    - Ensure sufficient TRUF balance before requesting attestations
-   - Set reasonable `MaxFee` values to avoid overpaying
+   - `MaxFee` caps the fee but does not lower it: the node charges a flat 40 TRUF and refuses the request when a nonzero `MaxFee` is below that
 
 4. **Parse Results Carefully**
    - Timestamps are Unix seconds as strings

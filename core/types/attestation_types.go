@@ -11,7 +11,7 @@ import (
 type RequestAttestationInput struct {
 	DataProvider string // 0x-prefixed hex address (42 chars)
 	StreamID     string // 32-character stream ID
-	ActionName   string // Action to attest (e.g., "get_record")
+	ActionName   string // Action to attest (e.g., "get_last_record"); the node refuses multi-row actions
 	Args         []any  // Action arguments (will be encoded)
 	EncryptSig   bool   // Must be false in MVP
 	MaxFee       string // Maximum fee willing to pay (NUMERIC(78,0) as string)

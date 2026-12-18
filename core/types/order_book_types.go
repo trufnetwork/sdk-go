@@ -225,7 +225,7 @@ type CreateMarketInput struct {
 	QueryComponents []byte // ABI-encoded tuple: (address data_provider, bytes32 stream_id, string action_id, bytes args)
 	SettleTime      int64  // Unix timestamp when market can be settled (must be future)
 	MaxSpread       int    // Maximum spread for LP rewards (1-50 cents)
-	MinOrderSize    int64  // Minimum order size for LP rewards (must be positive)
+	MinOrderSize    int64  // Stored with the market; not enforced on orders (must be at least 1)
 }
 
 // ValidBridges defines the supported bridge namespaces.
@@ -796,7 +796,7 @@ type MarketInfo struct {
 	WinningOutcome  *bool   // TRUE=YES won, FALSE=NO won; nil=not settled, or refunded when Settled (BOOL nullable)
 	SettledAt       *int64  // Settlement timestamp, nil if not settled (INT8 nullable)
 	MaxSpread       int     // LP reward spread (1-50 cents) (INT)
-	MinOrderSize    int64   // LP reward minimum (INT8)
+	MinOrderSize    int64   // Stored with the market; not enforced on orders (INT8)
 	CreatedAt       int64   // Creation block height (INT8)
 	Creator         []byte  // Creator's Ethereum address (BYTEA)
 }
@@ -809,7 +809,7 @@ type MarketSummary struct {
 	Settled        bool    // Settlement status
 	WinningOutcome *bool   // Winner if settled; nil=not settled, or refunded when Settled
 	MaxSpread      int     // LP reward spread
-	MinOrderSize   int64   // LP reward minimum
+	MinOrderSize   int64   // Stored with the market; not enforced on orders
 	CreatedAt      int64   // Creation block
 }
 

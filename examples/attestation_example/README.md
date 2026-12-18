@@ -18,7 +18,7 @@ Attestations provide cryptographically signed proof of query results from the Tr
 
 ## Prerequisites
 
-- Go 1.24 or later
+- Go 1.25.3 or later
 - A running TN node (local or remote)
 - Private key with access to TN network
 - `.env` file with configuration
@@ -55,7 +55,7 @@ Using address: 0x...
 === Requesting Attestation ===
 Data Provider: 0x4710a8d8f0d845da110086812a32de6d90d7ff5c
 Stream ID: stai0000000000000000000000000000
-Time Range: 2025-10-10T... to 2025-10-17T...
+Latest record before: 2025-10-17T...
 
 ✓ Attestation requested successfully!
 Request TX ID: 0x...
@@ -82,16 +82,18 @@ Found 1 recent attestations:
 
 ```go
 result, err := attestationActions.RequestAttestation(ctx, types.RequestAttestationInput{
-    DataProvider: "0x...",         // Data provider address
-    StreamID:     "stai000...",    // 32-char stream ID
-    ActionName:   "get_record",    // Query action to attest
-    Args:         []any{...},      // Action arguments
-    EncryptSig:   false,           // Encryption not supported in MVP
-    MaxFee:       1000000,         // Maximum fee
+    DataProvider: "0x...",                 // Data provider address
+    StreamID:     "stai000...",            // 32-char stream ID
+    ActionName:   "get_last_record",       // Single-row query action to attest
+    Args:         []any{...},              // Action arguments
+    EncryptSig:   false,                   // Encryption not supported in MVP
+    MaxFee:       "100000000000000000000", // Maximum fee in wei (100 TRUF)
 })
 ```
 
-**Important**: The `use_cache` parameter (last argument) will be automatically forced to `false` by the node to ensure deterministic execution across all validators.
+**Important**: Attest a single-row action such as `get_last_record` or `get_first_record`. The node refuses the multi-row actions `get_record`, `get_index` and `get_index_change` for attestation. Requesting an attestation needs no role; the node charges a flat 40 TRUF per request.
+
+The `use_cache` parameter (last argument) will be automatically forced to `false` by the node to ensure deterministic execution across all validators.
 
 ### 2. Wait for Signing
 
@@ -138,7 +140,8 @@ Common errors and solutions:
 | `data_provider must be 0x-prefixed 40 hex characters` | Invalid address format | Ensure address is lowercase 0x-prefixed |
 | `stream_id must be 32 characters` | Wrong stream ID length | Verify stream ID is exactly 32 chars |
 | `Attestation not yet signed` | Signing still in progress | Wait longer or poll periodically |
-| `Action not allowed for attestation` | Action not in allowlist | Only query actions (IDs 1-5) can be attested |
+| `Action not allowed for attestation` | Action not in allowlist | Use an action from the attestation allowlist, such as `get_last_record` |
+| `action 1 not allowed for attestation` (or `action 2`) | Multi-row action `get_record` (1) or `get_index` (2) | Use `get_last_record` or `get_first_record` |
 
 ## Next Steps
 

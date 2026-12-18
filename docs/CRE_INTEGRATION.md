@@ -60,6 +60,8 @@ go get github.com/smartcontractkit/cre-sdk-go@latest
 go get github.com/trufnetwork/sdk-go
 ```
 
+Once your workflow code imports the SDK packages, run `go mod tidy`. `go get` of the module path records only the SDK's own `go.sum` lines, so without `go mod tidy` the build stops with `missing go.sum entry for module providing package ...`. Run it after the imports are in place: on a module that does not import the SDK yet, it removes the requirement again.
+
 4. **WebAssembly toolchain**
 ```bash
 # Verify WASM support
@@ -78,6 +80,7 @@ GOOS=wasip1 GOARCH=wasm go version
 ```bash
 go get github.com/trufnetwork/sdk-go@latest
 ```
+Then, once the workflow from step 2 imports the SDK packages, run `go mod tidy` to record their dependencies in `go.sum`.
 
 2. **Use CRE transport in your workflow:**
 ```go
