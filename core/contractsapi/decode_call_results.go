@@ -2,11 +2,76 @@ package contractsapi
 
 import (
 	"reflect"
+	"strconv"
 	"strings"
 
 	"github.com/pkg/errors"
 	kwiltypes "github.com/trufnetwork/kwil-db/core/types"
 )
+
+var (
+	intType   = reflect.TypeOf(int(0))
+	int64Type = reflect.TypeOf(int64(0))
+)
+
+// needsIntConversion reports whether t is an integer type that
+// kwiltypes.ScanTo cannot write to. Among integer types ScanTo accepts only
+// *int and *int64; any other one, such as uint64, fails with
+// "unexpected scan type". Slices are not converted: among integer slices
+// ScanTo takes only []int, []int64, []*int and []*int64.
+func needsIntConversion(t reflect.Type) bool {
+	switch t.Kind() {
+	case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64,
+		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		return t != intType && t != int64Type
+	default:
+		return false
+	}
+}
+
+// setIntFromText parses text as a base 10 integer into dst, a settable
+// integer value. It returns an error if text is not an integer or does not
+// fit dst's type, for example a negative number for an unsigned type.
+func setIntFromText(dst reflect.Value, text string) error {
+	bits := dst.Type().Bits()
+	switch dst.Kind() {
+	case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
+		u, err := strconv.ParseUint(text, 10, bits)
+		if err != nil {
+			return err
+		}
+		dst.SetUint(u)
+	default:
+		i, err := strconv.ParseInt(text, 10, bits)
+		if err != nil {
+			return err
+		}
+		dst.SetInt(i)
+	}
+	return nil
+}
+
+// scanTargetFor returns the destination to pass to kwiltypes.ScanTo for dst,
+// a settable value, and a function to run after ScanTo succeeds (nil when
+// there is nothing to do). Integer types ScanTo does not support are scanned
+// as text and then parsed into dst. src is the column value; ScanTo skips
+// NULL columns, so for a NULL the target is never written and dst keeps its
+// zero value.
+func scanTargetFor(dst reflect.Value, src any, name string) (any, func() error) {
+	if !needsIntConversion(dst.Type()) {
+		return dst.Addr().Interface(), nil
+	}
+	text := new(string)
+	if src == nil {
+		return text, nil
+	}
+	return text, func() error {
+		if err := setIntFromText(dst, *text); err != nil {
+			return errors.Wrapf(err, "failed to convert %s to %s", name, dst.Type())
+		}
+		return nil
+	}
+}
 
 // fieldMappingInfo holds information about how a QueryResult column maps to a struct field.
 // It's unexported as it's an internal detail of DecodeCallResult.
@@ -94,20 +159,26 @@ func mapColumnsToStructFieldsInternal(structElemType reflect.Type, columnNames [
 	return colDestinations, nil
 }
 
-// prepareScanTargetsForStructInternal prepares the []any slice of destination pointers for ScanTo.
+// prepareScanTargetsForStructInternal prepares the []any slice of destination pointers for ScanTo,
+// and the conversions to run once ScanTo has filled them (see scanTargetFor).
 // structInstanceVal is the reflect.Value of the struct instance (not a pointer to it).
 // structElemType is the reflect.Type of the struct, for error messages.
 // mappings is the output from mapColumnsToStructFieldsInternal.
-func prepareScanTargetsForStructInternal(structInstanceVal reflect.Value, structElemType reflect.Type, mappings []*fieldMappingInfo, rowSrc []any) ([]any, error) {
+func prepareScanTargetsForStructInternal(structInstanceVal reflect.Value, structElemType reflect.Type, mappings []*fieldMappingInfo, rowSrc []any) ([]any, []func() error, error) {
 	numCols := len(mappings)
 	dstArgs := make([]any, numCols)
+	var conversions []func() error
 
 	for colIdx := 0; colIdx < numCols; colIdx++ {
 		if targetInfo := mappings[colIdx]; targetInfo != nil {
 			fieldInStruct := structInstanceVal.Field(targetInfo.StructFieldIndex)
+			fieldName := structElemType.Field(targetInfo.StructFieldIndex).Name
 			if !fieldInStruct.CanAddr() {
-				return nil, errors.Errorf("cannot address field %s (index %d) in struct %s", structElemType.Field(targetInfo.StructFieldIndex).Name, targetInfo.StructFieldIndex, structElemType.Name())
+				return nil, nil, errors.Errorf("cannot address field %s (index %d) in struct %s", fieldName, targetInfo.StructFieldIndex, structElemType.Name())
 			}
+
+			// Non-pointer field: scan into the field itself
+			target := fieldInStruct
 
 			// Handle pointer fields
 			if fieldInStruct.Kind() == reflect.Ptr {
@@ -122,19 +193,21 @@ func prepareScanTargetsForStructInternal(structInstanceVal reflect.Value, struct
 				if fieldInStruct.IsNil() {
 					fieldInStruct.Set(reflect.New(fieldInStruct.Type().Elem()))
 				}
-				// Pass the pointer to the underlying value (e.g., *int64) to ScanTo
-				// fieldInStruct is *int64, fieldInStruct.Interface() returns that *int64
-				dstArgs[colIdx] = fieldInStruct.Interface()
-			} else {
-				// Non-pointer field, pass address of the field
-				dstArgs[colIdx] = fieldInStruct.Addr().Interface()
+				// Scan into the value the pointer points to (e.g., the int64 behind an *int64 field)
+				target = fieldInStruct.Elem()
+			}
+
+			dst, convert := scanTargetFor(target, rowSrc[colIdx], fieldName)
+			dstArgs[colIdx] = dst
+			if convert != nil {
+				conversions = append(conversions, convert)
 			}
 		} else {
 			// For columns in QueryResult that don't map to any field in T, scan into a dummy var.
 			dstArgs[colIdx] = new(any)
 		}
 	}
-	return dstArgs, nil
+	return dstArgs, conversions, nil
 }
 
 // DecodeCallResult decodes the result of a view call to a slice of T.
@@ -175,7 +248,11 @@ func DecodeCallResult[T any](result *kwiltypes.QueryResult) ([]T, error) {
 				// Create a new instance of the underlying element type of T to scan into (e.g., *string, *int)
 				itemContainer := reflect.New(elementType)
 
-				err := kwiltypes.ScanTo([]any{rowSrc[0]}, itemContainer.Interface())
+				dst, convert := scanTargetFor(itemContainer.Elem(), rowSrc[0], "value")
+				err := kwiltypes.ScanTo([]any{rowSrc[0]}, dst)
+				if err == nil && convert != nil {
+					err = convert()
+				}
 				if err != nil {
 					return nil, errors.Wrapf(err, "failed to scan scalar value into %s", elementType.Name())
 				}
@@ -211,7 +288,7 @@ func DecodeCallResult[T any](result *kwiltypes.QueryResult) ([]T, error) {
 		// Get the actual struct value (MyStruct) to access its fields
 		itemStructVal := itemContainer.Elem()
 
-		dstArgs, err := prepareScanTargetsForStructInternal(itemStructVal, elementType, mappings, rowSrc)
+		dstArgs, conversions, err := prepareScanTargetsForStructInternal(itemStructVal, elementType, mappings, rowSrc)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to prepare scan targets for struct %s", elementType.Name())
 		}
@@ -219,6 +296,11 @@ func DecodeCallResult[T any](result *kwiltypes.QueryResult) ([]T, error) {
 		err = kwiltypes.ScanTo(rowSrc, dstArgs...)
 		if err != nil {
 			return nil, errors.Wrapf(err, "failed to scan row into struct %s", elementType.Name())
+		}
+		for _, convert := range conversions {
+			if err := convert(); err != nil {
+				return nil, errors.Wrapf(err, "failed to scan row into struct %s", elementType.Name())
+			}
 		}
 
 		finalValue := createScannedItemInternal[T](originalTypeOfT, itemContainer)
