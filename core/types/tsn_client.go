@@ -10,7 +10,11 @@ import (
 )
 
 type Client interface {
-	// WaitForTx waits for the transaction to be mined by TN
+	// WaitForTx waits until the transaction is included in a block on TN.
+	// A nil error means the transaction was included, not that it
+	// succeeded: a transaction that fails when it runs also returns a nil
+	// error. Check Result.Code against kwil-db's types.CodeOk; Result.Log
+	// holds the failure message.
 	WaitForTx(ctx context.Context, txHash types.Hash, interval time.Duration) (*types.TxQueryResponse, error)
 	// GetKwilClient returns the kwil client used by the client
 	GetKwilClient() *gatewayclient.GatewayClient

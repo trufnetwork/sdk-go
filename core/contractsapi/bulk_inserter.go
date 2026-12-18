@@ -265,10 +265,25 @@ func NewBulkInserter(
 
 // BulkInsertError reports a bulk insert failure.
 //
-// When DrainFailure is false, FailedChunkIndex is the index of the first
-// chunk that failed to broadcast after exhausting retries. The caller can
-// resume from inputs[FailedChunkIndex*batchSize:] after fixing the
-// underlying issue.
+// When DrainFailure is false, FailedChunkIndex is the index of a chunk
+// that failed, and the caller can resume from
+// inputs[FailedChunkIndex*batchSize:] after fixing the underlying issue.
+// The chunk failed for one of two reasons:
+//
+//   - Its broadcast failed after exhausting retries. The returned hashes
+//     cover chunks 0 to FailedChunkIndex-1, so len(hashes) equals
+//     FailedChunkIndex. Chunks broadcast since the last drain were not
+//     waited for.
+//   - Its transaction was included in a block with a non-OK result code.
+//     LastError carries the code and the node's Result.Log, and
+//     hashes[FailedChunkIndex] is the failed transaction, so len(hashes)
+//     is greater than FailedChunkIndex. The drain stops at that
+//     transaction, so hashes[FailedChunkIndex+1:] were broadcast but not
+//     checked and may have succeeded. Resuming from FailedChunkIndex sends
+//     them again, and insert_records then inserts their records a second
+//     time and charges the write fee again. To avoid that, wait for each
+//     of those hashes, check its Result.Code, and resend only the chunks
+//     that did not succeed.
 //
 // When DrainFailure is true, all broadcasts succeeded but waiting for
 // inclusion (WaitTx) failed. FailedChunkIndex equals the total number of
@@ -298,8 +313,9 @@ func (e *BulkInsertError) Unwrap() error {
 // queue every maxInflight broadcasts plus once at the end.
 //
 // Returns the tx hashes in submission order. On a chunk failure after
-// retries, returns the hashes broadcast so far plus a *BulkInsertError
-// indicating where to resume.
+// retries, or when a drained transaction was included with a non-OK
+// result code, returns the hashes broadcast so far plus a
+// *BulkInsertError indicating where to resume.
 //
 // When WithProgressLogEveryN(n>0) is set, emits an INFO log every n chunks
 // with chunks done / total / rate / ETA so operators have visibility into
@@ -334,24 +350,16 @@ func (b *BulkInserter) InsertAll(
 		}
 
 		if len(inflight) >= b.maxInflight {
-			if err := b.drain(ctx, inflight); err != nil {
-				return allHashes, &BulkInsertError{
-					FailedChunkIndex: len(allHashes),
-					DrainFailure:     true,
-					LastError:        err,
-				}
+			if err := b.drain(ctx, inflight, len(allHashes)-len(inflight)); err != nil {
+				return allHashes, err
 			}
 			inflight = inflight[:0]
 		}
 	}
 
 	if len(inflight) > 0 {
-		if err := b.drain(ctx, inflight); err != nil {
-			return allHashes, &BulkInsertError{
-				FailedChunkIndex: len(allHashes),
-				DrainFailure:     true,
-				LastError:        err,
-			}
+		if err := b.drain(ctx, inflight, len(allHashes)-len(inflight)); err != nil {
+			return allHashes, err
 		}
 	}
 
@@ -574,10 +582,33 @@ func isInfraErr(err error) bool {
 		strings.Contains(msg, "no such host")
 }
 
-func (b *BulkInserter) drain(ctx context.Context, hashes []kwiltypes.Hash) error {
-	for _, h := range hashes {
-		if _, err := b.txClient.WaitTx(ctx, h, b.waitInterval); err != nil {
-			return pkgerrors.Wrapf(err, "wait for tx %s", h)
+// drain waits for each hash in turn and returns a *BulkInsertError on the
+// first failure. firstChunk is the chunk index of hashes[0], so hashes[i]
+// belongs to chunk firstChunk+i.
+//
+// WaitTx returns a nil error once a transaction is included in a block,
+// even when it failed, so drain also checks Result.Code. A non-OK code is
+// reported with FailedChunkIndex set to that chunk and the node's
+// Result.Log in LastError. An error from WaitTx itself is reported as a
+// DrainFailure. The node sets Result on every included transaction; the
+// nil checks only keep test doubles that return an empty response from
+// panicking.
+func (b *BulkInserter) drain(ctx context.Context, hashes []kwiltypes.Hash, firstChunk int) error {
+	for i, h := range hashes {
+		res, err := b.txClient.WaitTx(ctx, h, b.waitInterval)
+		if err != nil {
+			return &BulkInsertError{
+				FailedChunkIndex: firstChunk + len(hashes),
+				DrainFailure:     true,
+				LastError:        pkgerrors.Wrapf(err, "wait for tx %s", h),
+			}
+		}
+		if res != nil && res.Result != nil && res.Result.Code != uint32(kwiltypes.CodeOk) {
+			return &BulkInsertError{
+				FailedChunkIndex: firstChunk + i,
+				LastError: fmt.Errorf("tx %s failed with code %d: %s",
+					h, res.Result.Code, res.Result.Log),
+			}
 		}
 	}
 	return nil

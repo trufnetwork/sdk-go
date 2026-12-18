@@ -76,6 +76,12 @@ type mockTxClient struct {
 	ledgerNonce     int64 // returned by GetAccount
 	getAccountErr   error
 	waitTxErr       error
+	// waitTxErrFor, when set, makes WaitTx fail only for the hashes it
+	// maps.
+	waitTxErrFor map[kwiltypes.Hash]error
+	// txResults, when set, maps a tx hash to the result WaitTx reports
+	// for it. Hashes not in the map get a response with no result.
+	txResults map[kwiltypes.Hash]*kwiltypes.TxResult
 }
 
 func (m *mockTxClient) GetAccount(_ context.Context, _ *kwiltypes.AccountID, _ kwiltypes.AccountStatus) (*kwiltypes.Account, error) {
@@ -88,14 +94,23 @@ func (m *mockTxClient) GetAccount(_ context.Context, _ *kwiltypes.AccountID, _ k
 	return &kwiltypes.Account{Nonce: m.ledgerNonce}, nil
 }
 
-func (m *mockTxClient) WaitTx(_ context.Context, _ kwiltypes.Hash, _ time.Duration) (*kwiltypes.TxQueryResponse, error) {
+func (m *mockTxClient) WaitTx(_ context.Context, txHash kwiltypes.Hash, _ time.Duration) (*kwiltypes.TxQueryResponse, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.waitTxCalls++
 	if m.waitTxErr != nil {
 		return nil, m.waitTxErr
 	}
-	return &kwiltypes.TxQueryResponse{}, nil
+	if err := m.waitTxErrFor[txHash]; err != nil {
+		return nil, err
+	}
+	// Like kwil's WaitTx, a failed transaction still comes back with a nil
+	// error once it has a height; the failure is only in Result.Code.
+	return &kwiltypes.TxQueryResponse{
+		Hash:   txHash,
+		Height: 1,
+		Result: m.txResults[txHash],
+	}, nil
 }
 
 // --- helpers ---
@@ -463,6 +478,101 @@ func TestBulkInserter_DrainFailure_FlagsAndReportsAllBroadcast(t *testing.T) {
 	require.ErrorAs(t, err, &bie)
 	assert.True(t, bie.DrainFailure, "should be flagged as drain failure")
 	assert.Equal(t, 3, bie.FailedChunkIndex, "FailedChunkIndex should equal total chunks broadcast")
+}
+
+func TestBulkInserter_DrainFailure_InLaterWindowReportsAllBroadcast(t *testing.T) {
+	bc := &mockBroadcaster{}
+	tc := &mockTxClient{
+		ledgerNonce: 0,
+		waitTxErrFor: map[kwiltypes.Hash]error{
+			// chunk index 3 sits in the second drain window (chunks 2 and 3)
+			mockHash(4): errors.New("wait failed: timeout"),
+		},
+	}
+	bi, err := contractsapi.NewBulkInserter(bc, tc, newTestSigner(t),
+		contractsapi.WithBatchSize(10),
+		contractsapi.WithMaxInflight(2),
+	)
+	require.NoError(t, err)
+
+	hashes, err := bi.InsertAll(context.Background(), makeInputs(70)) // 7 chunks
+	require.Error(t, err)
+	assert.Len(t, hashes, 4, "broadcast stops at the drain that failed")
+
+	var bie *contractsapi.BulkInsertError
+	require.ErrorAs(t, err, &bie)
+	assert.True(t, bie.DrainFailure, "should be flagged as drain failure")
+	assert.Equal(t, 4, bie.FailedChunkIndex,
+		"FailedChunkIndex should equal total chunks broadcast across all drain windows")
+}
+
+// mockHash returns the hash mockBroadcaster assigns to its n-th successful
+// broadcast (1-based).
+func mockHash(n int) kwiltypes.Hash {
+	var h kwiltypes.Hash
+	h[0] = byte(n)
+	return h
+}
+
+func TestBulkInserter_DrainTxFailed_ReportsFailedChunk(t *testing.T) {
+	const failLog = "wallet not allowed to write to one or more streams"
+	bc := &mockBroadcaster{}
+	tc := &mockTxClient{
+		ledgerNonce: 0,
+		txResults: map[kwiltypes.Hash]*kwiltypes.TxResult{
+			mockHash(1): {Code: uint32(kwiltypes.CodeOk)},
+			mockHash(2): {Code: uint32(kwiltypes.CodeOk)},
+			// chunk index 2 is included but fails when it runs
+			mockHash(3): {Code: uint32(kwiltypes.CodeUnknownError), Log: failLog},
+			mockHash(4): {Code: uint32(kwiltypes.CodeOk)},
+			mockHash(5): {Code: uint32(kwiltypes.CodeOk)},
+		},
+	}
+	bi, err := contractsapi.NewBulkInserter(bc, tc, newTestSigner(t),
+		contractsapi.WithBatchSize(10),
+		contractsapi.WithMaxInflight(100),
+	)
+	require.NoError(t, err)
+
+	hashes, err := bi.InsertAll(context.Background(), makeInputs(50)) // 5 chunks, one final drain
+	require.Error(t, err, "a chunk that fails on chain must not count as inserted")
+	assert.Len(t, hashes, 5, "all 5 chunks were broadcast before the drain")
+
+	var bie *contractsapi.BulkInsertError
+	require.ErrorAs(t, err, &bie)
+	assert.False(t, bie.DrainFailure, "the wait succeeded; the chunk itself failed")
+	assert.Equal(t, 2, bie.FailedChunkIndex, "third chunk (index 2) should be the failing one")
+	assert.Equal(t, mockHash(3), hashes[bie.FailedChunkIndex], "hashes[FailedChunkIndex] should be the failed tx")
+	assert.Contains(t, err.Error(), failLog, "error should carry Result.Log")
+	assert.Contains(t, err.Error(), mockHash(3).String(), "error should name the failed tx")
+	assert.Equal(t, 3, tc.waitTxCalls, "drain should stop at the first failed tx")
+}
+
+func TestBulkInserter_DrainTxFailed_IndexAcrossDrainWindows(t *testing.T) {
+	bc := &mockBroadcaster{}
+	tc := &mockTxClient{
+		ledgerNonce: 0,
+		txResults: map[kwiltypes.Hash]*kwiltypes.TxResult{
+			// chunk index 3 sits in the second drain window (chunks 2 and 3)
+			mockHash(4): {Code: uint32(kwiltypes.CodeUnknownError), Log: "boom"},
+		},
+	}
+	bi, err := contractsapi.NewBulkInserter(bc, tc, newTestSigner(t),
+		contractsapi.WithBatchSize(10),
+		contractsapi.WithMaxInflight(2),
+	)
+	require.NoError(t, err)
+
+	hashes, err := bi.InsertAll(context.Background(), makeInputs(70)) // 7 chunks
+	require.Error(t, err)
+	assert.Len(t, hashes, 4, "broadcast stops at the drain that found the failure")
+	assert.Len(t, bc.snapshot(), 4, "no chunk after the failed drain window is broadcast")
+
+	var bie *contractsapi.BulkInsertError
+	require.ErrorAs(t, err, &bie)
+	assert.False(t, bie.DrainFailure)
+	assert.Equal(t, 3, bie.FailedChunkIndex, "index must count chunks from earlier drain windows")
+	assert.Contains(t, err.Error(), "boom")
 }
 
 func TestBulkInserter_PassesNonceAndSyncBroadcastOpts(t *testing.T) {
