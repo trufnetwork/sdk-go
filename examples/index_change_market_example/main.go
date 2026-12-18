@@ -23,6 +23,7 @@ import (
 
 	"github.com/trufnetwork/kwil-db/core/crypto"
 	"github.com/trufnetwork/kwil-db/core/crypto/auth"
+	kwiltypes "github.com/trufnetwork/kwil-db/core/types"
 	"github.com/trufnetwork/sdk-go/core/contractsapi"
 	"github.com/trufnetwork/sdk-go/core/tnclient"
 	"github.com/trufnetwork/sdk-go/core/types"
@@ -254,8 +255,14 @@ func createTheMarkets(ctx context.Context, client *tnclient.Client) {
 			continue
 		}
 
-		if _, err := client.WaitForTx(ctx, txHash, 2*time.Second); err != nil {
+		txRes, err := client.WaitForTx(ctx, txHash, 2*time.Second)
+		if err != nil {
 			fmt.Printf("  %-20s not confirmed: %v\n", bucket.question, err)
+			continue
+		}
+		// A nil error only means the tx was included; it can still fail.
+		if txRes.Result.Code != uint32(kwiltypes.CodeOk) {
+			fmt.Printf("  %-20s tx %s failed: %s\n", bucket.question, txHash, txRes.Result.Log)
 			continue
 		}
 		fmt.Printf("  %-20s tx %s\n", bucket.question, txHash)

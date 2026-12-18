@@ -194,6 +194,25 @@ func (c *Client) GetSigner() auth.Signer {
 	return c.transport.Signer()
 }
 
+// WaitForTx polls for txHash every interval until the transaction is
+// included in a block, then returns the node's response.
+//
+// A nil error means the transaction was included in a block, not that it
+// succeeded. A transaction that is included but fails when it runs (for
+// example deploying a stream that already exists) still returns a nil
+// error. Always check Result.Code against kwiltypes.CodeOk; Result.Log
+// holds the failure message:
+//
+//	txRes, err := tnClient.WaitForTx(ctx, txHash, time.Second)
+//	if err != nil {
+//	    return err // the wait itself failed, e.g. the context was cancelled
+//	}
+//	if txRes.Result.Code != uint32(kwiltypes.CodeOk) {
+//	    return fmt.Errorf("tx failed: %s", txRes.Result.Log)
+//	}
+//
+// A non-nil error means the wait itself failed, for example because ctx
+// was cancelled or a transaction query failed.
 func (c *Client) WaitForTx(ctx context.Context, txHash kwilType.Hash, interval time.Duration) (*kwilType.TxQueryResponse, error) {
 	return c.transport.WaitTx(ctx, txHash, interval)
 }

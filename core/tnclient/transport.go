@@ -67,7 +67,8 @@ type Transport interface {
 	Execute(ctx context.Context, namespace string, action string, inputs [][]any, opts ...clientType.TxOpt) (types.Hash, error)
 
 	// WaitTx polls for transaction confirmation with the specified interval.
-	// Blocks until the transaction is confirmed or the context is cancelled.
+	// Blocks until the transaction is included in a block or the context is
+	// cancelled.
 	//
 	// Parameters:
 	//   - ctx: Context for cancellation and timeouts
@@ -76,7 +77,10 @@ type Transport interface {
 	//
 	// Returns:
 	//   - TxQueryResponse containing the transaction status and result
-	//   - Error if the wait fails or transaction is rejected
+	//   - Error if the wait fails, for example when the context is cancelled
+	//     or a transaction query fails. A transaction that is included but
+	//     fails when it runs returns a nil error; the failure is reported
+	//     only in Result.Code and Result.Log.
 	WaitTx(ctx context.Context, txHash types.Hash, interval time.Duration) (*types.TxQueryResponse, error)
 
 	// ChainID returns the network chain identifier.

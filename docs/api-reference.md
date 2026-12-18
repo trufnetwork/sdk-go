@@ -239,8 +239,11 @@ func WithCRETransportAndSigner(runtime cre.NodeRuntime, endpoint string, signer 
 package main
 
 import (
+    "fmt"
+
     "github.com/smartcontractkit/cre-sdk-go/cre"
     "github.com/trufnetwork/kwil-db/core/crypto/auth"
+    kwiltypes "github.com/trufnetwork/kwil-db/core/types"
     "github.com/trufnetwork/sdk-go/core/tnclient"
 )
 
@@ -270,8 +273,15 @@ func onTrigger(config *Config, runtime cre.Runtime) (*Result, error) {
                 },
             })
 
-            // Wait for transaction confirmation
-            result, err := client.WaitTx(ctx, txHash, 2*time.Second)
+            // Wait for the transaction to be included, then check its result:
+            // a nil error alone does not mean the insert succeeded
+            txRes, err := client.WaitForTx(ctx, txHash, 2*time.Second)
+            if err != nil {
+                return nil, err
+            }
+            if txRes.Result.Code != uint32(kwiltypes.CodeOk) {
+                return nil, fmt.Errorf("insert failed: %s", txRes.Result.Log)
+            }
 
             return &Result{TxHash: txHash}, nil
         },
@@ -1305,6 +1315,11 @@ if err != nil {
         if bie.DrainFailure {
             // All broadcasts succeeded; only WaitTx failed.
             // hashes contains every submitted tx — investigate or poll later.
+        } else if len(hashes) > bie.FailedChunkIndex {
+            // The tx for chunk bie.FailedChunkIndex was included with a
+            // non-OK result code. hashes[bie.FailedChunkIndex+1:] were
+            // broadcast but not checked: wait for each and resend only
+            // the chunks that did not succeed.
         } else {
             // Broadcast failed at chunk bie.FailedChunkIndex.
             // Resume from inputs[bie.FailedChunkIndex*batchSize:].
@@ -1327,11 +1342,13 @@ if err != nil {
 
 ##### Error semantics
 
-`BulkInsertError` distinguishes broadcast failures from drain failures:
+`BulkInsertError` covers three cases: a chunk whose broadcast failed, a chunk
+whose transaction was included with a non-OK result code, and a drain whose
+`WaitTx` failed:
 
 ```go
 type BulkInsertError struct {
-    FailedChunkIndex int   // for broadcast failures: the chunk that failed
+    FailedChunkIndex int   // for broadcast failures and failed txs: the chunk that failed
                            // for drain failures: total chunks broadcast
     DrainFailure     bool  // true if all broadcasts succeeded but WaitTx failed
     LastError        error
@@ -1339,6 +1356,21 @@ type BulkInsertError struct {
 ```
 
 `Unwrap()` exposes the underlying error, so `errors.Is(err, kwiltypes.ErrInvalidNonce)` works.
+
+A transaction that is included in a block but fails when it runs is a chunk
+failure, not a drain failure. `WaitTx` returns no error for it, so the drain
+step checks `Result.Code` and returns a `BulkInsertError` with
+`DrainFailure: false`, `FailedChunkIndex` set to that chunk, and the code and
+`Result.Log` in `LastError`. `hashes[FailedChunkIndex]` is the failed
+transaction, so `len(hashes) > FailedChunkIndex`; after a broadcast failure,
+`len(hashes) == FailedChunkIndex`.
+
+The drain stops at the failed transaction, so the chunks after it in the same
+drain window (up to `maxInflight - 1` of them) were broadcast but not checked,
+and may have succeeded. Resuming from `FailedChunkIndex` sends them again, and
+`insert_records` then inserts their records a second time and charges the
+write fee again. Wait for each of `hashes[FailedChunkIndex+1:]`, check its
+`Result.Code`, and resend only the chunks that did not succeed.
 
 ##### Reference
 
