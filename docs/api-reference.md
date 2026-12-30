@@ -2942,9 +2942,8 @@ A nil `RequestTxID` and nil or empty byte filters are sent as NULL. A non-nil `R
 
 **Valid `OrderBy` values:**
 - `"created_height ASC"` / `"created_height DESC"`
-- `"signed_height ASC"` / `"signed_height DESC"`
 
-The node sorts by `created_height` only. The SDK accepts the `signed_height` values, but the node then returns its default order, `created_height DESC`.
+Both also work in lowercase. Any other value fails with an error, and without `OrderBy` the newest requests come first.
 
 **Returns:**
 

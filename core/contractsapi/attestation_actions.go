@@ -207,13 +207,9 @@ func buildListAttestationsArgs(input types.ListAttestationsInput) ([]any, error)
 			"created_height DESC": true,
 			"created_height asc":  true,
 			"created_height desc": true,
-			"signed_height ASC":   true,
-			"signed_height DESC":  true,
-			"signed_height asc":   true,
-			"signed_height desc":  true,
 		}
 		if !allowedOrderBy[*input.OrderBy] {
-			return nil, fmt.Errorf("order_by must be one of: created_height ASC/DESC, signed_height ASC/DESC")
+			return nil, fmt.Errorf("order_by must be one of: created_height ASC, created_height DESC, created_height asc, created_height desc")
 		}
 		orderBy = *input.OrderBy
 	}
