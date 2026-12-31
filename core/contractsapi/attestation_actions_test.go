@@ -153,6 +153,24 @@ func TestBuildListAttestationsArgs_Validation(t *testing.T) {
 	}
 }
 
+func TestBuildListAttestationsArgs_OrderBy(t *testing.T) {
+	for _, order := range []string{"created_height ASC", "created_height DESC", "created_height asc", "created_height desc"} {
+		t.Run(order, func(t *testing.T) {
+			args, err := buildListAttestationsArgs(types.ListAttestationsInput{OrderBy: &order})
+			require.NoError(t, err)
+			assert.Equal(t, order, args[6])
+		})
+	}
+
+	// The node does not sort by signed_height.
+	for _, order := range []string{"signed_height ASC", "signed_height DESC", "signed_height asc", "signed_height desc"} {
+		t.Run(order, func(t *testing.T) {
+			_, err := buildListAttestationsArgs(types.ListAttestationsInput{OrderBy: &order})
+			require.EqualError(t, err, "order_by must be one of: created_height ASC, created_height DESC, created_height asc, created_height desc")
+		})
+	}
+}
+
 func TestParseAttestationMetadataRows(t *testing.T) {
 	// Row shape as the gateway returns it: TEXT and INT8 as strings, BYTEA as
 	// base64, BOOLEAN as bool.
